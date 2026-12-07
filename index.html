@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inertianavigaattori</title>
+<meta name="claude:search" content="Puhelimen kiihtyvyysanturia, gyroskooppia ja kompassia käyttävä kokeellinen inertianavigaattori. Käyttäjä aloittaa mittauksen, liikkuu ja lopettaa, ja sivu piirtää kaksi arvioitua reittiä karttaruudukolle: kaksoisintegroitu INS ja askellaskentaan perustuva PDR. Alku- ja loppupisteessä otetaan GPS-sijainti, johon arvioita verrataan. Muistuttaa navigointikojetta tai merikarttaplotteria.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: kokeellinen mittauslaite, rehellinen epätarkkuudestaan
+   IDEA: merikortin plotterilevy, jolle vahtipäällikkö merkitsee merkintälaskun
+   PICTURE: reittiruudukko, jossa INS- ja PDR-jälki sekä GPS-päätepisteet
+   COLOUR/TYPE: valkoinen, muste, syvä petrooli; Libre Caslon + Inter
+   LAYOUT: otsikko, plotteri, ohjaimet, lukemat, tulokset */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e6ecec);--mut:light-dark(#5b6168,#93a1a3);--rule:light-dark(#d9dcdf,#263537);--teal:light-dark(#0b5d63,#4fb3ba);--panel:light-dark(#f4f6f6,#121d20);--warn:light-dark(#8a3b12,#f0a070)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,4vw,48px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,5vw,48px)}h2{font-size:24px;margin-bottom:12px}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.small{font-size:13px;color:var(--mut)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between;padding-bottom:8px}
+.top p{margin:6px 0 0;max-width:60ch;color:var(--mut)}
+.grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:24px;align-items:start}
+@media(max-width:820px){.grid{grid-template-columns:minmax(0,1fr)}}
+.fig{position:relative;height:clamp(320px,60vh,560px);border:1px solid var(--rule);background:var(--panel)}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;font-size:13px;color:var(--mut)}
+.legend i{display:inline-block;width:22px;height:0;border-top:3px solid var(--teal);vertical-align:middle;margin-right:6px}
+.legend i.p{border-top:2px dashed var(--ink)}.legend i.g{width:10px;height:10px;border:2px solid var(--ink);border-radius:50%}
+</style>
+<div class="band">
+  <div class="top">
+    <div>
+      <h1>Inertianavigaattori</h1>
+      <p>Puhelimen kiihtyvyysanturi, gyroskooppi ja kompassi laskevat reittiä ilman satelliitteja. GPS otetaan vain alussa ja lopussa vertailuksi.</p>
+    </div>
+    <div class="small" id="sensInfo">Anturit: ei vielä käynnissä</div>
+  </div>
+  <div class="grid">
+    <div>
+      <div class="fig" id="fig"><canvas id="cv"></canvas></div>
+      <div class="legend"><span><i></i>INS, kaksoisintegrointi</span><span><i class="p"></i>PDR, askeleet ja suunta</span><span><i class="g"></i>GPS alku / loppu (ympyrä = tarkkuus)</span></div>
+    </div>
+<style>
+.ctl{display:flex;flex-direction:column;gap:14px}
+.state{border-left:4px solid var(--teal);padding:10px 14px;background:var(--panel)}
+.state b{display:block;font-size:18px}.state.err{border-color:var(--warn)}.state.err b{color:var(--warn)}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+button{font:600 16px Inter,sans-serif;min-height:48px;padding:0 20px;border-radius:6px;border:1px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button.pri{background:var(--teal);border-color:var(--teal);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.read{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--rule)}
+.read div{padding:8px 0;border-bottom:1px solid var(--rule)}
+.read div:nth-child(odd){padding-right:12px}
+.read span{display:block;font-size:13px;color:var(--mut)}
+.read strong{font-size:22px;font-weight:600}
+details{border-top:1px solid var(--rule);padding-top:10px}
+summary{cursor:pointer;font-weight:600;min-height:32px}
+label{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;font-size:15px}
+input[type=number]{width:6.5em;font:16px Inter,sans-serif;padding:6px 8px;border:1px solid var(--rule);border-radius:4px;background:var(--bg);color:var(--ink);text-align:right}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--teal)}
+</style>
+    <div class="ctl">
+      <div class="state" id="state"><b id="stTitle">Valmiina</b><span id="stText" class="small">Paina Aloita. Puhelin kysyy luvat liikeantureihin ja sijaintiin.</span></div>
+      <div class="btns">
+        <button class="pri" id="bStart">Aloita</button>
+        <button id="bStop" disabled>Lopeta</button>
+        <button id="bSkip" disabled>Ohita GPS</button>
+      </div>
+      <div class="read">
+        <div><span>Aika</span><strong class="num" id="rT">0,0 s</strong></div>
+        <div><span>Näytetaajuus</span><strong class="num" id="rHz">–</strong></div>
+        <div><span>INS-nopeus</span><strong class="num" id="rV">0,00 m/s</strong></div>
+        <div><span>INS-matka origosta</span><strong class="num" id="rD">0,0 m</strong></div>
+        <div><span>Askeleet (PDR)</span><strong class="num" id="rS">0</strong></div>
+        <div><span>Suunta</span><strong class="num" id="rH">–</strong></div>
+      </div>
+      <details>
+        <summary>Asetukset</summary>
+        <label>Askelpituus (m)<input type="number" id="oStep" value="0.72" step="0.01" min="0.3" max="1.5"></label>
+        <label>Kalibrointi paikallaan (s)<input type="number" id="oCal" value="3" step="1" min="1" max="15"></label>
+        <label>Nollanopeuspäivitys (ZUPT)<input type="checkbox" id="oZupt" checked></label>
+        <label>Ota GPS alussa ja lopussa<input type="checkbox" id="oGps" checked></label>
+        <label>GPS-odotus enintään (s)<input type="number" id="oGpsT" value="20" step="1" min="3" max="60"></label>
+      </details>
+    </div>
+  </div>
+</div>
+<style>
+.res table{width:100%;border-collapse:collapse;font-size:15px}
+.res th,.res td{padding:8px 10px;border-bottom:1px solid var(--rule);text-align:right}
+.res th:first-child,.res td:first-child{text-align:left}
+.res thead th{font-weight:600;color:var(--mut);font-size:13px}
+.res .note{max-width:70ch;color:var(--mut)}
+</style>
+<div class="band res" id="res" hidden>
+  <h2>Vertailu GPS:ään</h2>
+  <p id="resLead" class="note"></p>
+  <table class="stack"><thead><tr><th>Menetelmä</th><th>Itä (m)</th><th>Pohjoinen (m)</th><th>Siirtymä (m)</th><th>Virhe loppupisteessä (m)</th></tr></thead><tbody id="resBody"></tbody></table>
+  <div class="btns" style="margin-top:14px"><button id="bCopy">Kopioi mittausdata (CSV)</button><span class="small" id="copyMsg" style="align-self:center"></span></div>
+</div>
+<style>
+.about{border-top:1px solid var(--rule)}.about p{max-width:70ch;margin:0 0 10px}
+</style>
+<div class="band about">
+  <h2>Miksi tämä ajautuu</h2>
+  <p>INS integroi kiihtyvyyden kahdesti, joten pienikin anturivirhe kasvaa sijainnissa ajan neliössä: 0,05 m/s² harha tuottaa minuutissa noin 90 metrin virheen. Nollanopeuspäivitys nollaa nopeuden aina kun puhelin on hetken liikkumatta, mikä auttaa pysähdellen liikuttaessa.</p>
+  <p>PDR ei integroi kiihtyvyyttä vaan laskee askeleita ja kertoo ne askelpituudella kompassisuuntaan. Kävellessä se on yleensä selvästi INS:ää parempi. Pidä puhelin kädessä samassa asennossa kulkusuuntaan osoittaen.</p>
+  <p class="small">Selain antaa liike- ja sijaintianturit vain suoraan HTTPS-sivulle avattuna. Jos sivu on upotettu kehykseen, anturit voivat olla estetty.</p>
+</div>
+<script>
+{
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d');
+const D2R=Math.PI/180,G=9.80665,RE=6371008.8;
+let phase='idle';               // idle, gps0, cal, run, gps1, done
+let ori={a:0,b:0,g:0,ok:false,abs:false},alphaOff=null,compass=null;
+let calN=0,calSum=[0,0,0],bias=[0,0,0],calEnd=0;
+let v=[0,0],p=[0,0],lastT=null,t0=null,tNow=0,sampleN=0,hzT=0,hzN=0;
+let win=[],steps=0,pdr=[0,0],lastStepT=0,magLP=G,magPrev=G,rising=false,peak=0;
+let trackI=[[0,0]],trackP=[[0,0]],csv=[],lastRec=0;
+let gps0=null,gps1=null,gpsTimer=null,gpsWatch=null,gpsBest=null,gpsResolve=null;
+let heading=null;
+const fmt=(x,d=1)=>x.toLocaleString('fi-FI',{minimumFractionDigits:d,maximumFractionDigits:d});
+function setState(t,s,err){$('stTitle').textContent=t;$('stText').textContent=s;$('state').classList.toggle('err',!!err)}
+
+// Laitekehyksestä maailmakehykseen (x itä, y pohjoinen, z ylös), W3C DeviceOrientation
+function rotM(){
+  const a=(ori.a+(alphaOff||0))*D2R,b=ori.b*D2R,g=ori.g*D2R;
+  const cA=Math.cos(a),sA=Math.sin(a),cB=Math.cos(b),sB=Math.sin(b),cG=Math.cos(g),sG=Math.sin(g);
+  return [cA*cG-sA*sB*sG,-cB*sA,cA*sG+cG*sA*sB,
+          cG*sA+cA*sB*sG,cA*cB,sA*sG-cA*cG*sB,
+          -cB*sG,sB,cB*cG];
+}
+const mul=(R,x)=>[R[0]*x[0]+R[1]*x[1]+R[2]*x[2],R[3]*x[0]+R[4]*x[1]+R[5]*x[2],R[6]*x[0]+R[7]*x[1]+R[8]*x[2]];
+const mulT=(R,x)=>[R[0]*x[0]+R[3]*x[1]+R[6]*x[2],R[1]*x[0]+R[4]*x[1]+R[7]*x[2],R[2]*x[0]+R[5]*x[1]+R[8]*x[2]];
+function headingOf(R){
+  // kulkusuunta: puhelimen yläreunan suunta, tai pystyssä pidettäessä takakameran suunta
+  let e=R[1],n=R[4];
+  if(Math.hypot(e,n)<0.5){e=-R[2];n=-R[5]}
+  return (Math.atan2(e,n)/D2R+360)%360;
+}
+
+function onOri(e,isAbs){
+  if(e.alpha==null)return;
+  if(isAbs){ori.abs=true}else if(ori.abs)return;
+  ori.a=e.alpha;ori.b=e.beta||0;ori.g=e.gamma||0;ori.ok=true;
+  if(e.webkitCompassHeading!=null){compass=e.webkitCompassHeading;
+    if(alphaOff===null&&!isAbs)alphaOff=((360-compass)-e.alpha+720)%360}
+  if(isAbs||e.absolute)alphaOff=alphaOff??0;
+}
+function onMotion(e){
+  sampleN++;hzN++;
+  const t=e.timeStamp/1000;
+  let dt=lastT==null?0:t-lastT;lastT=t;
+  if(!(dt>0)||dt>0.2)dt=0;
+  if(!ori.ok)return;
+  const R=rotM();
+  let a;
+  if(e.acceleration&&e.acceleration.x!=null)a=[e.acceleration.x,e.acceleration.y,e.acceleration.z];
+  else if(e.accelerationIncludingGravity&&e.accelerationIncludingGravity.x!=null){
+    const ag=e.accelerationIncludingGravity,gd=mulT(R,[0,0,G]);a=[ag.x-gd[0],ag.y-gd[1],ag.z-gd[2]];
+  }else return;
+  const rr=e.rotationRate||{},rot=Math.hypot(rr.alpha||0,rr.beta||0,rr.gamma||0);
+  const ag=e.accelerationIncludingGravity;
+  const mag=ag&&ag.x!=null?Math.hypot(ag.x,ag.y,ag.z):Math.hypot(a[0],a[1],a[2]+G);
+  heading=headingOf(R);
+
+  if(phase==='cal'){
+    calN++;for(let i=0;i<3;i++)calSum[i]+=a[i];
+    const left=Math.max(0,(calEnd-performance.now())/1000);
+    setState('Kalibroidaan','Pidä puhelin täysin paikallaan vielä '+fmt(left,1)+' s.');
+    if(performance.now()>=calEnd)startRun();
+    return;
+  }
+  if(phase!=='run')return;
+  if(t0==null)t0=t;tNow=t-t0;
+  const al=[a[0]-bias[0],a[1]-bias[1],a[2]-bias[2]];
+  const w=mul(R,al);
+  // ZUPT: lyhyen ikkunan kiihtyvyyden vaihtelu ja kiertonopeus pieniä
+  win.push([Math.hypot(al[0],al[1],al[2]),rot]);if(win.length>25)win.shift();
+  let still=false;
+  if($('oZupt').checked&&win.length>=25){
+    const m=win.reduce((s,x)=>s+x[0],0)/win.length;
+    const vr=win.reduce((s,x)=>s+(x[0]-m)**2,0)/win.length;
+    still=m<0.25&&vr<0.02&&win.every(x=>x[1]<12);
+  }
+  if(still){v=[0,0]}else if(dt){
+    const v0=[...v];v[0]+=w[0]*dt;v[1]+=w[1]*dt;
+    p[0]+=(v0[0]+v[0])/2*dt;p[1]+=(v0[1]+v[1])/2*dt;
+  }
+  // PDR: huippu suodatetussa kokonaiskiihtyvyydessä = askel
+  magLP=magLP*0.8+mag*0.2;
+  if(magLP>magPrev){rising=true;peak=magLP}
+  else if(rising&&magLP<magPrev){rising=false;
+    if(peak>G+1.1&&t-lastStepT>0.3){
+      lastStepT=t;steps++;const L=+$('oStep').value||0.72;
+      pdr[0]+=L*Math.sin(heading*D2R);pdr[1]+=L*Math.cos(heading*D2R);trackP.push([...pdr]);
+    }
+  }
+  magPrev=magLP;
+  if(t-lastRec>=0.05){lastRec=t;
+    trackI.push([p[0],p[1]]);if(trackI.length>20000)trackI.splice(1,1);
+    csv.push([tNow.toFixed(3),w[0].toFixed(3),w[1].toFixed(3),w[2].toFixed(3),v[0].toFixed(3),v[1].toFixed(3),p[0].toFixed(2),p[1].toFixed(2),pdr[0].toFixed(2),pdr[1].toFixed(2),steps,heading.toFixed(1),still?1:0].join(','));
+  }
+}
+
+async function askPerms(){
+  const reqs=[];
+  if(typeof DeviceMotionEvent!=='undefined'&&DeviceMotionEvent.requestPermission)reqs.push(DeviceMotionEvent.requestPermission());
+  if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission)reqs.push(DeviceOrientationEvent.requestPermission());
+  const r=await Promise.all(reqs);
+  if(r.some(x=>x!=='granted'))throw new Error('Liikeanturien lupa evättiin.');
+}
+let listening=false;
+function listen(){
+  if(listening)return;listening=true;
+  if('ondeviceorientationabsolute' in window)addEventListener('deviceorientationabsolute',e=>onOri(e,true));
+  addEventListener('deviceorientation',e=>onOri(e,false));
+  addEventListener('devicemotion',onMotion);
+}
+
+function getFix(label){
+  return new Promise(res=>{
+    if(!$('oGps').checked||!navigator.geolocation){res(null);return}
+    gpsBest=null;gpsResolve=res;$('bSkip').disabled=false;
+    const lim=(+$('oGpsT').value||20)*1000,st=performance.now();
+    const done=()=>{navigator.geolocation.clearWatch(gpsWatch);clearInterval(gpsTimer);$('bSkip').disabled=true;gpsResolve=null;res(gpsBest)};
+    gpsWatch=navigator.geolocation.watchPosition(pos=>{
+      const c=pos.coords;
+      if(!gpsBest||c.accuracy<gpsBest.acc)gpsBest={lat:c.latitude,lon:c.longitude,acc:c.accuracy};
+      if(gpsBest.acc<=8)done();
+    },err=>{setState('GPS ei käytettävissä',err.message||'Sijaintilupa evätty tai kehys estää sijainnin.',true);setTimeout(done,1500)},{enableHighAccuracy:true,maximumAge:0,timeout:lim});
+    gpsTimer=setInterval(()=>{
+      const s=(performance.now()-st)/1000;
+      setState(label,'Odotetaan tarkkaa sijaintia '+fmt(s,0)+' s'+(gpsBest?', paras tarkkuus '+fmt(gpsBest.acc,0)+' m':'')+'. Pysy paikallasi.');
+      if(s*1000>=lim)done();
+    },250);
+    $('bSkip').onclick=done;
+  });
+}
+
+async function start(){
+  $('bStart').disabled=true;$('res').hidden=true;
+  try{await askPerms()}catch(e){setState('Ei lupaa',e.message+' Avaa sivu suoraan selaimessa HTTPS-osoitteesta.',true);$('bStart').disabled=false;return}
+  listen();
+  reset();
+  phase='gps0';gps0=await getFix('Haetaan GPS-alkupistettä');
+  if(!ori.ok&&sampleN===0){
+    await new Promise(r=>setTimeout(r,800));
+    if(sampleN===0){setState('Liikeanturit eivät vastaa','Selain ei lähetä liike-eventtejä. Syy on yleensä upotettu kehys tai puuttuva HTTPS. Avaa sivu suoraan puhelimen selaimessa.',true);phase='idle';$('bStart').disabled=false;return}
+  }
+  phase='cal';calN=0;calSum=[0,0,0];calEnd=performance.now()+(+$('oCal').value||3)*1000;
+  setState('Kalibroidaan','Aseta puhelin pöydälle tai pidä täysin paikallaan.');
+}
+function startRun(){
+  bias=calN?calSum.map(s=>s/calN):[0,0,0];
+  phase='run';t0=null;lastT=null;
+  setState('Mittaus käynnissä','Liiku. Pidä puhelin samassa asennossa kulkusuuntaan. Pysähdy välillä hetkeksi.');
+  $('bStop').disabled=false;
+}
+async function stop(){
+  $('bStop').disabled=true;phase='gps1';
+  setState('Mittaus pysäytetty','Inertialaskenta jäädytetty.');
+  gps1=await getFix('Haetaan GPS-loppupistettä');
+  phase='done';showRes();
+  setState('Valmis','Tulokset alla. Aloita uusi mittaus tarvittaessa.');
+  $('bStart').disabled=false;$('bStart').textContent='Uusi mittaus';
+}
+function reset(){
+  v=[0,0];p=[0,0];pdr=[0,0];steps=0;lastStepT=0;win=[];trackI=[[0,0]];trackP=[[0,0]];csv=[];lastRec=0;t0=null;tNow=0;gps0=gps1=null;magLP=magPrev=G;
+}
+function enu(a,b){return[(b.lon-a.lon)*D2R*RE*Math.cos(a.lat*D2R),(b.lat-a.lat)*D2R*RE]}
+function showRes(){
+  $('res').hidden=false;
+  const g=gps0&&gps1?enu(gps0,gps1):null;
+  const rows=[['INS',p],['PDR',pdr]];
+  if(g)rows.push(['GPS',g]);
+  $('resBody').innerHTML=rows.map(([n,x])=>{
+    const err=g&&n!=='GPS'?fmt(Math.hypot(x[0]-g[0],x[1]-g[1]),1):'–';
+    return `<tr><td>${n}</td><td class="num">${fmt(x[0])}</td><td class="num">${fmt(x[1])}</td><td class="num">${fmt(Math.hypot(x[0],x[1]))}</td><td class="num">${err}</td></tr>`}).join('');
+  const tl=fmt(tNow,1)+' s, '+steps+' askelta.';
+  $('resLead').textContent=g?`Kesto ${tl} GPS-tarkkuus alussa ±${fmt(gps0.acc,0)} m ja lopussa ±${fmt(gps1.acc,0)} m, joten alle noin ${fmt(Math.hypot(gps0.acc,gps1.acc),0)} metrin erot ovat GPS:n omaa epävarmuutta.`:`Kesto ${tl} GPS-vertailua ei saatu, joten taulukossa on vain inertia-arviot.`;
+}
+$('bStart').onclick=start;$('bStop').onclick=stop;
+$('bCopy').onclick=async()=>{
+  const head='t_s,a_e,a_n,a_u,v_e,v_n,ins_e,ins_n,pdr_e,pdr_n,askeleet,suunta_deg,zupt';
+  const meta=`# gps0,${gps0?[gps0.lat,gps0.lon,gps0.acc].join(','):''}\n# gps1,${gps1?[gps1.lat,gps1.lon,gps1.acc].join(','):''}\n# bias_laite,${bias.map(x=>x.toFixed(4)).join(',')}\n`;
+  try{await navigator.clipboard.writeText(meta+head+'\n'+csv.join('\n'));$('copyMsg').textContent='Kopioitu, '+csv.length+' riviä.'}
+  catch(e){$('copyMsg').textContent='Kopiointi estetty tässä näkymässä.'}
+};
+
+// Plotteri
+function draw(){
+  const W=cv.clientWidth,H=cv.clientHeight,dpr=devicePixelRatio||1;
+  if(cv.width!==W*dpr||cv.height!==H*dpr){cv.width=W*dpr;cv.height=H*dpr}
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  const cs=getComputedStyle(document.documentElement);
+  const ink=cs.getPropertyValue('--ink').trim()||'#14161a',teal=cs.getPropertyValue('--teal').trim()||'#0b5d63',rule=cs.getPropertyValue('--rule').trim()||'#d9dcdf',mut=cs.getPropertyValue('--mut').trim();
+  const g=gps0&&gps1?enu(gps0,gps1):null;
+  let ext=5;
+  for(const q of trackI)ext=Math.max(ext,Math.abs(q[0]),Math.abs(q[1]));
+  for(const q of trackP)ext=Math.max(ext,Math.abs(q[0]),Math.abs(q[1]));
+  if(g)ext=Math.max(ext,Math.abs(g[0])+gps1.acc,Math.abs(g[1])+gps1.acc);
+  ext*=1.15;
+  const s=Math.min(W,H)/2/ext,cx=W/2,cy=H/2,X=x=>cx+x*s,Y=y=>cy-y*s;
+  // ruudukko: 1-2-5 porras
+  const raw=ext/3,pw=10**Math.floor(Math.log10(raw)),step=[1,2,5,10].map(k=>k*pw).find(k=>k>=raw);
+  ctx.strokeStyle=rule;ctx.lineWidth=1;ctx.beginPath();
+  for(let k=-Math.ceil(W/2/s/step);k<=Math.ceil(W/2/s/step);k++){ctx.moveTo(X(k*step),0);ctx.lineTo(X(k*step),H)}
+  for(let k=-Math.ceil(H/2/s/step);k<=Math.ceil(H/2/s/step);k++){ctx.moveTo(0,Y(k*step));ctx.lineTo(W,Y(k*step))}
+  ctx.stroke();
+  ctx.fillStyle=mut;ctx.font='13px Inter,sans-serif';
+  ctx.fillText('ruutu '+fmt(step,step<1?1:0)+' m',10,H-10);
+  ctx.textAlign='center';ctx.fillText('P',W-22,26);ctx.beginPath();ctx.moveTo(W-22,52);ctx.lineTo(W-28,36);ctx.lineTo(W-16,36);ctx.closePath();ctx.fillStyle=ink;ctx.fill();ctx.textAlign='start';
+  // GPS
+  const ring=(x,y,r,fill)=>{ctx.beginPath();ctx.arc(X(x),Y(y),Math.max(r*s,0),0,7);ctx.fillStyle=fill;ctx.fill();ctx.beginPath();ctx.arc(X(x),Y(y),6,0,7);ctx.strokeStyle=ink;ctx.lineWidth=2;ctx.stroke()};
+  if(gps0)ring(0,0,gps0.acc,'rgba(120,130,135,.12)');
+  if(g){ring(g[0],g[1],gps1.acc,'rgba(120,130,135,.18)');ctx.fillStyle=ink;ctx.fillText('GPS loppu',X(g[0])+10,Y(g[1])-10)}
+  // jäljet
+  const path=(tr,col,w,dash)=>{ctx.beginPath();tr.forEach((q,i)=>i?ctx.lineTo(X(q[0]),Y(q[1])):ctx.moveTo(X(q[0]),Y(q[1])));ctx.strokeStyle=col;ctx.lineWidth=w;ctx.setLineDash(dash);ctx.lineJoin='round';ctx.stroke();ctx.setLineDash([])};
+  path(trackP,ink,2,[6,5]);path(trackI,teal,3,[]);
+  const dot=(q,col)=>{ctx.beginPath();ctx.arc(X(q[0]),Y(q[1]),5,0,7);ctx.fillStyle=col;ctx.fill()};
+  dot([0,0],ink);dot(trackP[trackP.length-1],ink);dot(trackI[trackI.length-1],teal);
+  if(heading!=null&&phase==='run'){const q=trackI[trackI.length-1],hx=Math.sin(heading*D2R),hy=Math.cos(heading*D2R);ctx.beginPath();ctx.moveTo(X(q[0]),Y(q[1]));ctx.lineTo(X(q[0])+hx*28,Y(q[1])-hy*28);ctx.strokeStyle=teal;ctx.lineWidth=2;ctx.stroke()}
+}
+const ro=new ResizeObserver(draw);ro.observe(cv);
+function tick(){
+  draw();
+  $('rT').textContent=fmt(tNow,1)+' s';
+  $('rV').textContent=fmt(Math.hypot(v[0],v[1]),2)+' m/s';
+  $('rD').textContent=fmt(Math.hypot(p[0],p[1]),1)+' m';
+  $('rS').textContent=steps;
+  $('rH').textContent=heading==null?'–':fmt(heading,0)+'°';
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+setInterval(()=>{if(listening){$('rHz').textContent=hzN+' Hz';$('sensInfo').textContent='Anturit: '+(ori.ok?(ori.abs||alphaOff!=null?'suunta absoluuttinen':'suunta suhteellinen'):'ei suuntatietoa')+', '+hzN+' Hz'}hzN=0},1000);
+}
+</script>
+</body>
+</html>
